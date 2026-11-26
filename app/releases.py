@@ -21,6 +21,7 @@ import uuid
 
 from .oci import (
     DEFAULT_CHUNK_SIZE,
+    INDEX_MEDIA_TYPES,
     MT_OCI_INDEX,
     REVISION_ANNOTATION,
     BlobVerificationError,
@@ -30,6 +31,7 @@ from .oci import (
     build_image_index,
     validate_digest,
 )
+from .registry import split_full_ref
 
 EXPECTED_ARCHES = ("amd64", "arm64")
 
@@ -81,12 +83,15 @@ class ReleaseJob:
 
 class ReleaseManager:
     def __init__(self, layout: OciLayout, chunk_size: int = DEFAULT_CHUNK_SIZE,
-                 pre_commit_hook=None):
+                 pre_commit_hook=None, ledger=None):
         self.layout = layout
         self.chunk_size = chunk_size
         # Test/demo hook invoked after successful verification, just before
         # the index is written and the tag is moved.
         self.pre_commit_hook = pre_commit_hook
+        # Persistent repository -> published-index-digests ledger backing
+        # the read-only OCI Distribution endpoint's digest authorization.
+        self.ledger = ledger
         self._jobs: dict[str, ReleaseJob] = {}
         self._lock = threading.Lock()
 
@@ -231,6 +236,9 @@ class ReleaseManager:
             "size": len(index_bytes),
             "annotations": {REVISION_ANNOTATION: revision},
         }
+        # Snapshot the outgoing index so it stays digest-pullable after the
+        # tag moves (startup adoption normally already recorded it).
+        previous = self.layout.tags().get(job.tag)
         try:
             self.layout.update_tag(job.tag, tag_descriptor,
                                    job.expected_tag_digest)
@@ -242,6 +250,20 @@ class ReleaseManager:
                 f"{exc.expected or '(不存在)'} 不同，请刷新后重试",
             )
             return
+        if self.ledger is not None:
+            repo, _tag = split_full_ref(job.tag)
+            try:
+                if (previous and previous.get("mediaType") in INDEX_MEDIA_TYPES
+                        and previous.get("digest")):
+                    self.ledger.add_index(repo, previous["digest"],
+                                          tag=_tag)
+                self.ledger.add_index(repo, index_digest, tag=_tag,
+                                     revision=revision)
+            except Exception:
+                # Ledger persistence must not falsify an already-committed
+                # release; the new index stays authorized as a live tag and
+                # startup adoption repairs history on the next boot.
+                pass
         with job.lock:
             job.result = {
                 "index_digest": index_digest,

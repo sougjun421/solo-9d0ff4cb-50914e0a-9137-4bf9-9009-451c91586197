@@ -63,6 +63,31 @@
   </section>
 
   <section>
+    <h2>现役索引拉取链接</h2>
+    <p class="muted" style="margin:0 0 8px;font-size:13px">
+      已接入 OCI Distribution 只读接口（<code>/v2/</code>，支持索引 / 清单 / blob
+      的 GET、HEAD）。隔离集群节点可直接从本发布主机拉取；明文 HTTP 时需在
+      <code>/etc/docker/daemon.json</code> 配置 <code>insecure-registries</code>。
+    </p>
+    <ul id="pull-list" style="margin:0;padding-left:18px;font-size:13px">
+      {% for p in pull_refs %}
+        <li data-repo="{{ p.repository }}" data-tag="{{ p.tag }}">
+          <code class="pull-ref">{{ p.ref }}</code>
+          （<code class="mono" title="{{ p.digest }}">{{ p.digest[:19] }}…</code>）
+          · <a class="pull-manifest-link" href="{{ p.manifest_url }}">
+            {{ p.manifest_url }}</a>
+          · 按摘要：<a class="pull-digest-link" href="{{ p.digest_url }}">
+            <code>{{ p.digest[:19] }}…</code></a>
+          · <code class="docker-pull-cmd" style="cursor:copy"
+                  title="点击复制">{{ p.pull_command }}</code>
+        </li>
+      {% else %}
+        <li class="muted">暂无现役多架构索引</li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <section>
     <h2>发起发布</h2>
     <div class="row">
       <label>目标标签
@@ -119,9 +144,54 @@ function candLabel(c) {
   return `${c.architecture || "?"} · ${rev} · ${c.digest.slice(7, 19)}${tags}${err}`;
 }
 
+function renderPullLinks(tags) {
+  const ul = $("pull-list");
+  ul.innerHTML = "";
+  const indexes = tags.filter(t => t.kind === "index" && t.manifest_url);
+  if (!indexes.length) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = "暂无现役多架构索引";
+    ul.appendChild(li);
+    return;
+  }
+  for (const t of indexes) {
+    const li = document.createElement("li");
+    li.dataset.repo = t.repository || "";
+    li.dataset.tag = t.reference || "";
+    const digestUrl = `/v2/${t.repository}/manifests/${t.digest}`;
+    const cmd = `docker pull ${location.host}/${t.repository}:${t.reference}`;
+    li.innerHTML = `<code class="pull-ref"></code>
+      （<code class="mono" title="${t.digest || ""}">${short(t.digest)}</code>）
+      · <a class="pull-manifest-link"></a>
+      · 按摘要：<a class="pull-digest-link"><code>${short(t.digest)}</code></a>
+      · <code class="docker-pull-cmd" style="cursor:copy" title="点击复制"></code>`;
+    li.querySelector(".pull-ref").textContent = t.tag;
+    const mLink = li.querySelector(".pull-manifest-link");
+    mLink.href = t.manifest_url;
+    mLink.textContent = t.manifest_url;
+    const dLink = li.querySelector(".pull-digest-link");
+    dLink.href = digestUrl;
+    li.querySelector(".docker-pull-cmd").textContent = cmd;
+    ul.appendChild(li);
+  }
+}
+
+$("pull-list").addEventListener("click", (ev) => {
+  const code = ev.target.closest(".docker-pull-cmd");
+  if (!code) return;
+  const text = code.textContent;
+  const done = () => { const old = code.textContent; code.textContent = "已复制 ✓ " + old;
+    setTimeout(() => { code.textContent = text; }, 1200); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => {});
+  }
+});
+
 async function loadOverview() {
   const data = await api("/api/overview");
   tagsCache = data.tags;
+  renderPullLinks(data.tags);
   // 标签表
   const tbody = document.querySelector("#tags-table tbody");
   tbody.innerHTML = "";
@@ -133,10 +203,19 @@ async function loadOverview() {
       <td class="mono">${(t.revisions || []).map(shortRev).join(", ") || "—"}</td>
       <td></td>`;
     tr.children[0].textContent = t.tag;
+    const actionCell = tr.children[5];
     const btn = document.createElement("button");
     btn.textContent = "查看索引/清单";
     btn.onclick = () => showTag(t.tag);
-    tr.children[5].appendChild(btn);
+    actionCell.appendChild(btn);
+    if (t.kind === "index" && t.manifest_url) {
+      const a = document.createElement("a");
+      a.href = t.manifest_url;
+      a.textContent = "OCI 拉取";
+      a.className = "pull-row-link";
+      a.style.marginLeft = "6px";
+      actionCell.appendChild(a);
+    }
     tbody.appendChild(tr);
   }
   // 发布表单
